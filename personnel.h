@@ -55,6 +55,7 @@ private:
     Employe Etmp;                      // objet utilisé pour appeler afficher() / supprimer()
     QSqlQueryModel *m_model = nullptr; // modèle SQL (source)
     FiltreEmployes *m_filtre = nullptr;// recherche / filtre département / tri
+    QString m_questionOrigine;         // question de l'employé chargé (nouvelle réponse exigée si elle change)
     int m_editingId = -1;              // id de l'employé en cours de modification (-1 = nouveau)
     Ui::Personnel *ui;
 };

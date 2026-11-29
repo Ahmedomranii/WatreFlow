@@ -4,18 +4,19 @@
 #include <QSqlDatabase>
 #include <QString>
 
-// Patron Singleton : une seule connexion à la base de données pour toute l'application.
-class Connection
-{
+// Patron Singleton : une seule connexion Oracle pour toute l'application.
+// C'est la connexion PAR DÉFAUT de Qt : QSqlQuery / QSqlQueryModel créés
+// sans paramètre (Employe, Livraison, Commande) l'utilisent automatiquement.
+class Connection {
 public:
-    static Connection &instance();
+    static Connection& createInstance();
 
-    bool createconnection();          // ouvre la connexion (appelée une seule fois, dans main)
-    bool isOpen() const;
+    bool createConnection();              // ne rouvre pas si déjà ouverte
+    QSqlDatabase getDatabase() const { return QSqlDatabase::database(); }
     QString lastError() const { return m_erreur; }
 
-    Connection(const Connection &) = delete;
-    Connection &operator=(const Connection &) = delete;
+    Connection(const Connection&) = delete;
+    Connection& operator=(const Connection&) = delete;
 
 private:
     Connection() = default;

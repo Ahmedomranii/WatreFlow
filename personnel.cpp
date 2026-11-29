@@ -180,6 +180,7 @@ void Personnel::configurerTable()
     t->setColumnHidden(8, true);          // date d'embauche (formulaire)
     t->setColumnHidden(9, true);          // téléphone (formulaire)
     t->setColumnHidden(10, true);         // id_employe numérique
+    t->setColumnHidden(11, true);         // question de sécurité (formulaire)
     t->verticalHeader()->setDefaultSectionSize(34);
 
     auto *h = t->horizontalHeader();
@@ -225,7 +226,7 @@ void Personnel::rafraichirPlanning(){
 
 void Personnel::rafraichirGraphique(){
     while(auto*i=ui->layoutGraphique->takeAt(0)){delete i->widget();delete i;}
-    const QStringList labs={"Production","Maintenance","Logistique","Qualité"};
+    const QStringList labs={"Personnel","Équipements","Production & stocks","Commandes","Livraisons"};
     QList<int> vals;
     for(const auto&d:labs){
         int n=0;
@@ -241,8 +242,10 @@ void Personnel::rafraichirGraphique(){
 // ---------------------------------------------------------------------------
 void Personnel::viderFormulaire(){
     m_editingId=-1;
-    ui->lineEditNom->clear(); ui->lineEditPrenom->clear(); ui->lineEditPoste->clear();
+    ui->lineEditNom->clear(); ui->lineEditPrenom->clear(); ui->comboPoste->setCurrentIndex(0);
     ui->lineEditTelephone->clear(); ui->lineEditMail->clear();
+    ui->lineEditMotDePasse->clear(); ui->lineEditReponse->clear();
+    ui->comboQuestion->setCurrentIndex(0); m_questionOrigine.clear();
     ui->dateEditEmbauche->setDate(QDate::currentDate());
     ui->comboDepartementFiche->setCurrentIndex(0);
     ui->comboShift->setCurrentIndex(0);
@@ -259,8 +262,19 @@ void Personnel::remplirFormulaire(int row){
     m_editingId=val(10).toInt();
     ui->lineEditNom->setText(val(1).toString());
     ui->lineEditPrenom->setText(val(2).toString());
-    ui->lineEditPoste->setText(val(3).toString());
+    {   // poste hors liste (saisie libre) : on le garde affiché
+        const QString poste=val(3).toString();
+        if(!poste.isEmpty() && ui->comboPoste->findText(poste)<0) ui->comboPoste->addItem(poste);
+        ui->comboPoste->setCurrentText(poste);
+    }
     ui->comboDepartementFiche->setCurrentText(val(4).toString());
+    {   // question de sécurité de l'employé ; mot de passe et réponse ne sont jamais réaffichés
+        const QString q=val(11).toString();
+        if(!q.isEmpty() && ui->comboQuestion->findText(q)<0) ui->comboQuestion->addItem(q);
+        ui->comboQuestion->setCurrentText(q);
+        m_questionOrigine=q;
+        ui->lineEditMotDePasse->clear(); ui->lineEditReponse->clear();
+    }
     ui->comboShift->setCurrentText(val(5).toString());
     ui->comboStatut->setCurrentText(val(6).toString());
     ui->lineEditMail->setText(val(7).toString());
@@ -321,9 +335,24 @@ bool Personnel::lireFormulaire(Employe &e){
     }
     static const QRegularExpression reMail("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$");
     const QString mail=ui->lineEditMail->text().trimmed();
-    if(!mail.isEmpty() && !reMail.match(mail).hasMatch()){
-        QMessageBox::warning(this,"E-mail invalide","Saisissez une adresse e-mail valide (ex. prenom.nom@societe.com).");
+    if(mail.isEmpty() || !reMail.match(mail).hasMatch()){
+        QMessageBox::warning(this,"E-mail invalide","L'e-mail est obligatoire : c'est l'identifiant de connexion et l'adresse qui reçoit le code de vérification (ex. prenom.nom@societe.com).");
         ui->lineEditMail->setFocus();
+        return false;
+    }
+    // Compte + question de sécurité : obligatoires à la création, optionnels à la modification (vide = inchangé)
+    const bool creation=(m_editingId<0);
+    const QString mdp=ui->lineEditMotDePasse->text();
+    const QString rep=ui->lineEditReponse->text().trimmed();
+    const QString question=ui->comboQuestion->currentText();
+    if((creation||!mdp.isEmpty()) && mdp.size()<6){
+        QMessageBox::warning(this,"Mot de passe invalide","Le mot de passe doit contenir au moins 6 caractères.");
+        ui->lineEditMotDePasse->setFocus();
+        return false;
+    }
+    if((creation || question!=m_questionOrigine) && rep.isEmpty()){
+        QMessageBox::warning(this,"Question de sécurité","L'employé doit répondre à la question de sécurité (elle sert à récupérer son mot de passe).");
+        ui->lineEditReponse->setFocus();
         return false;
     }
     if(ui->dateEditEmbauche->date()>QDate::currentDate()){
@@ -332,13 +361,16 @@ bool Personnel::lireFormulaire(Employe &e){
     }
     e.setNom(nom);
     e.setPrenom(prenom);
-    e.setPoste(ui->lineEditPoste->text().trimmed());
+    e.setPoste(ui->comboPoste->currentText().trimmed());
     e.setDepartement(ui->comboDepartementFiche->currentText());
     e.setDateEmbauche(ui->dateEditEmbauche->date());
     e.setTelephone(tel);
     e.setMail(mail);
     e.setShift(ui->comboShift->currentText());
     e.setStatut(ui->comboStatut->currentText());
+    e.setMotDePasse(mdp);
+    e.setQuestion(question);
+    e.setReponse(rep);
     return true;
 }
 
@@ -352,6 +384,11 @@ void Personnel::sauvegarder(bool creation){
 
     if(E.existeDeja()){
         QMessageBox::warning(this,"Doublon",QString("%1 %2 existe déjà.").arg(E.getNom(),E.getPrenom()));
+        return;
+    }
+
+    if(E.mailExisteDeja()){
+        QMessageBox::warning(this,"Doublon","Cette adresse e-mail est déjà utilisée par un autre employé.");
         return;
     }
 
