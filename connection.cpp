@@ -21,7 +21,7 @@ bool Connection::createConnection() {
     //   setUserName("waterflow") / setPassword("WaterFlow2026")
     db.setDatabaseName("DRIVER={Oracle in XE};DBQ=localhost:1521/XE;");
     db.setUserName("wf");
-    db.setPassword(qEnvironmentVariable("WATERFLOW_DB_PASSWORD"));
+    db.setPassword("azerty");
 
     if (!db.open()) {
         m_erreur = db.lastError().text();
