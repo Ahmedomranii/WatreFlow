@@ -171,3 +171,20 @@ QVector<QPair<QString, int>> Lot::totauxPar(const QString &colonne) {
         res.append(qMakePair(q.value(0).toString(), q.value(1).toInt()));
     return res;
 }
+
+// ---------------------------------------------------------------------------
+//  Prévision : demande réelle lue dans la table COMMANDE (module Commandes)
+// ---------------------------------------------------------------------------
+bool Lot::demandeMoyenne7Jours(int &moyenne) {
+    const QDate aujourdhui = QDate::currentDate();
+    QSqlQuery q;
+    q.prepare("SELECT NVL(SUM(QUANTITE), 0) FROM COMMANDE "
+              "WHERE DATE_COMMANDE >= :debut AND DATE_COMMANDE < :fin "
+              "AND NVL(STATUT, 'En attente') <> 'Annulée'");
+    q.bindValue(":debut", QDateTime(aujourdhui.addDays(-6), QTime(0, 0)));
+    q.bindValue(":fin", QDateTime(aujourdhui.addDays(1), QTime(0, 0)));
+    if (!run(q) || !q.next())
+        return false;
+    moyenne = qRound(q.value(0).toDouble() / 7.0);
+    return true;
+}

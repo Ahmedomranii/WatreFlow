@@ -879,11 +879,21 @@ void MainWindow::refreshDashboard() {
     m_chart->setData(labels, values);
 
     // prévision : moyenne mobile de la demande sur 7 jours
-    double sum = 0;
-    for (int d : kDemand7d)
-        sum += d;
-    const int avg = qRound(sum / kDemand7d.size());
-    m_forecastText->setText("Moyenne mobile de la demande sur 7 jours : <b>" + WF::fmt(avg) + "</b> unités/jour.");
+    int avg = 0;
+    if (m_model->dbMode()) {                       // demande réelle : table COMMANDE
+        if (Lot::demandeMoyenne7Jours(avg))
+            m_forecastText->setText("Moyenne mobile de la demande (commandes) sur 7 jours : <b>" +
+                                    WF::fmt(avg) + "</b> unités/jour.");
+        else
+            m_forecastText->setText("Demande indisponible : lecture de la table COMMANDE impossible. "
+                                    "La recommandation tient compte du stock seulement.");
+    } else {                                       // hors ligne : valeurs de démonstration
+        double sum = 0;
+        for (int d : kDemand7d)
+            sum += d;
+        avg = qRound(sum / kDemand7d.size());
+        m_forecastText->setText("Demande de démonstration (hors ligne) : <b>" + WF::fmt(avg) + "</b> unités/jour.");
+    }
 
     int worst = 0;
     for (int i = 1; i < prods.size(); ++i)

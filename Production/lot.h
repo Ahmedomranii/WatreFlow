@@ -38,6 +38,10 @@ struct Lot {
     // colonne = "PRODUIT" ou "LIGNE" (autre valeur -> liste vide)
     static QVector<QPair<QString, int>> totauxPar(const QString &colonne);
 
+    // demande moyenne par jour sur les 7 derniers jours (aujourd'hui inclus), commandes annulées exclues
+    // retourne false si la table COMMANDE ne peut pas être lue
+    static bool demandeMoyenne7Jours(int &moyenne);
+
     // dernier message d'erreur Oracle (vide si tout va bien)
     static QString lastError();
 };
