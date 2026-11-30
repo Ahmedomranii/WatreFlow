@@ -643,8 +643,24 @@ void MainWindow::onCurrentRowChanged(const QModelIndex &cur) {
 //  Actions CRUD
 // ---------------------------------------------------------------------------
 void MainWindow::addLot() {
-    // stock automatique : stock actuel du produit + quantité produite (plafonné à la capacité)
     const QString prod = f_product->currentText();
+
+    // un nouveau lot doit être plus récent que le dernier lot du même produit,
+    // sinon son stock ne serait pas pris comme stock actuel
+    const QString format = "yyyyMMddHHmm"; // comparaison à la minute près
+    for (const Lot &old : m_model->lots()) {
+        if (old.product == prod &&
+            f_date->dateTime().toString(format) <= old.dateTime.toString(format)) {
+            QMessageBox::warning(this, "Données invalides",
+                                 QString("La date du nouveau lot doit être après le %1 "
+                                         "(lot %2 du même produit).")
+                                     .arg(old.dateTime.toString("dd/MM/yyyy HH:mm"))
+                                     .arg(old.id));
+            return;
+        }
+    }
+
+    // stock automatique : stock actuel du produit + quantité produite (plafonné à la capacité)
     f_stock->setValue(qMin(WF::maxStock(prod), latestStock(prod) + f_produced->value()));
 
     Lot l;
