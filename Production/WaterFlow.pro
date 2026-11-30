@@ -1,4 +1,4 @@
-QT       += core gui widgets sql
+QT       += core gui widgets sql serialport
 CONFIG   += c++17
 TARGET    = WaterFlow
 TEMPLATE  = app
@@ -6,6 +6,7 @@ TEMPLATE  = app
 SOURCES += \
     main.cpp \
     connection.cpp \
+    cuve.cpp \
     mainwindow.cpp \
     lot.cpp \
     lotmodel.cpp \
@@ -13,6 +14,7 @@ SOURCES += \
 
 HEADERS += \
     connection.h \
+    cuve.h \
     mainwindow.h \
     lot.h \
     lotmodel.h \

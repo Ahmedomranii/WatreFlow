@@ -1,5 +1,6 @@
 #include "mainwindow.h"
 #include "barchartwidget.h"
+#include "cuve.h"
 #include "lotmodel.h"
 
 #include <QApplication>
@@ -455,6 +456,41 @@ QWidget *MainWindow::buildProductionPage() {
     bOut->setCursor(Qt::PointingHandCursor);
     fv->addWidget(bOut);
     connect(bOut, &QPushButton::clicked, this, &MainWindow::removeFromStock);
+
+    // --- Arduino : niveau de la cuve
+    auto *cuve = new Cuve(this);
+    auto *bCuve = new QPushButton("Connecter la cuve (Arduino)");
+    bCuve->setObjectName("primary");
+    bCuve->setCursor(Qt::PointingHandCursor);
+    auto *cuveLabel = new QLabel("Cuve : non connectée");
+    cuveLabel->setWordWrap(true);
+    cuveLabel->setObjectName("fieldLabel");
+    fv->addWidget(bCuve);
+    fv->addWidget(cuveLabel);
+    connect(bCuve, &QPushButton::clicked, this, [this, cuve, bCuve, cuveLabel] {
+        if (cuve->estConnectee()) {
+            cuve->deconnecter();
+            bCuve->setText("Connecter la cuve (Arduino)");
+            cuveLabel->setStyleSheet("");
+            cuveLabel->setText("Cuve : non connectée");
+        } else if (cuve->connecter()) {
+            bCuve->setText("Déconnecter la cuve");
+            cuveLabel->setText("Cuve : en attente d'une mesure...");
+        } else {
+            QMessageBox::warning(this, "Arduino",
+                                 "Arduino introuvable. Vérifiez le câble USB et fermez le "
+                                 "moniteur série de l'Arduino IDE.");
+        }
+    });
+    connect(cuve, &Cuve::etat, cuveLabel, [cuveLabel](const QString &texte, bool alerte) {
+        cuveLabel->setStyleSheet(alerte ? "color:#e74c3c; font-weight:bold;" : "");
+        cuveLabel->setText(texte);
+    });
+    connect(cuve, &Cuve::connexionPerdue, this, [bCuve, cuveLabel] {
+        bCuve->setText("Connecter la cuve (Arduino)");
+        cuveLabel->setStyleSheet("");
+        cuveLabel->setText("Cuve : connexion perdue");
+    });
     fv->addStretch();
     connect(bAdd, &QPushButton::clicked, this, &MainWindow::addLot);
     connect(bSave, &QPushButton::clicked, this, &MainWindow::saveLot);
