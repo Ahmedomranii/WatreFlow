@@ -6,6 +6,7 @@ TEMPLATE  = app
 SOURCES += \
     main.cpp \
     connection.cpp \
+    arduino.cpp \
     cuve.cpp \
     mainwindow.cpp \
     lot.cpp \
@@ -14,6 +15,7 @@ SOURCES += \
 
 HEADERS += \
     connection.h \
+    arduino.h \
     cuve.h \
     mainwindow.h \
     lot.h \

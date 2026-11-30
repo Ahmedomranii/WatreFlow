@@ -11,6 +11,7 @@ find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Widgets Sql SerialPort)
 add_executable(WaterFlow
     main.cpp
     connection.cpp   connection.h
+    arduino.cpp      arduino.h
     cuve.cpp         cuve.h
     mainwindow.cpp   mainwindow.h
     lot.cpp          lot.h

@@ -1,12 +1,12 @@
 #include "cuve.h"
 #include <QDateTime>
-#include <QSerialPortInfo>
 #include <QSqlQuery>
 
 Cuve::Cuve(QObject *parent) : QObject(parent) {
-    connect(&m_port, &QSerialPort::readyRead, this, &Cuve::lirePort);
+    // des données arrivent de la carte
+    connect(m_arduino.getserial(), &QSerialPort::readyRead, this, &Cuve::lirePort);
     // câble débranché
-    connect(&m_port, &QSerialPort::errorOccurred, this, [this](QSerialPort::SerialPortError e) {
+    connect(m_arduino.getserial(), &QSerialPort::errorOccurred, this, [this](QSerialPort::SerialPortError e) {
         if (e == QSerialPort::ResourceError) {
             deconnecter();
             emit connexionPerdue();
@@ -15,29 +15,20 @@ Cuve::Cuve(QObject *parent) : QObject(parent) {
 }
 
 bool Cuve::connecter() {
-    for (const QSerialPortInfo &info : QSerialPortInfo::availablePorts()) {
-        const QString nom = info.portName();
-        // sur Mac : cu.usbmodem... (Uno) ou cu.usbserial... (cartes compatibles)
-        if (!nom.startsWith("cu.usbmodem") && !nom.startsWith("cu.usbserial"))
-            continue;
-        m_port.setPort(info);
-        m_port.setBaudRate(QSerialPort::Baud9600);
-        if (m_port.open(QIODevice::ReadWrite))
-            return true;
-    }
-    return false;
+    return m_arduino.connect_arduino() == 0;
 }
 
 void Cuve::deconnecter() {
-    if (m_port.isOpen())
-        m_port.close();
+    m_arduino.close_arduino();
 }
 
 void Cuve::lirePort() {
-    while (m_port.canReadLine()) { // on attend une ligne complète
-        const char ordre = traiterLigne(QString::fromUtf8(m_port.readLine()).trimmed());
+    QByteArray ligne = m_arduino.read_from_arduino();
+    while (!ligne.isEmpty()) {
+        const char ordre = traiterLigne(QString::fromUtf8(ligne).trimmed());
         if (ordre != 0)
-            m_port.write(&ordre, 1);
+            m_arduino.write_to_arduino(QByteArray(1, ordre));
+        ligne = m_arduino.read_from_arduino();
     }
 }
 

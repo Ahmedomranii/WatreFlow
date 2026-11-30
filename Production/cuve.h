@@ -1,7 +1,7 @@
 #pragma once
 #include <QElapsedTimer>
 #include <QObject>
-#include <QSerialPort>
+#include "arduino.h"
 #include <QString>
 
 // Surveillance du niveau de la cuve : Arduino <-> Qt <-> base Oracle
@@ -14,7 +14,7 @@ public:
 
     bool connecter();    // cherche le port USB de l'Arduino et l'ouvre
     void deconnecter();
-    bool estConnectee() const { return m_port.isOpen(); }
+    bool estConnectee() { return m_arduino.getserial()->isOpen(); }
 
     // traite une ligne reçue ; retourne 'A', 'N' ou 0 (rien à envoyer)
     char traiterLigne(const QString &ligne);
@@ -30,7 +30,7 @@ signals:
 private:
     void lirePort();
 
-    QSerialPort m_port;
+    Arduino m_arduino;             // liaison série
     int m_dernierNiveau = -1;      // dernière mesure enregistrée
     bool m_derniereAlerte = false;
     QElapsedTimer m_depuis;        // temps depuis le dernier enregistrement
