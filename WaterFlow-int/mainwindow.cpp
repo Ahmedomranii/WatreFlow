@@ -4,6 +4,7 @@
 #include "commande.h"
 #include "livraisons.h"
 #include "personnel.h"
+#include "production_page.h"
 #include "auth.h"
 #include <QMessageBox>
 #include <QFile>
@@ -86,7 +87,7 @@ void MainWindow::construireMenuEtAcces()
     ui->listWidget->addItem(Session::nomSection(2));                       // Équipements
     ui->stackedWidget->addWidget(pagePlaceholder(Session::nomSection(2)));
     ui->listWidget->addItem(Session::nomSection(3));                       // Production & stocks
-    ui->stackedWidget->addWidget(pagePlaceholder(Session::nomSection(3)));
+    ui->stackedWidget->addWidget(new ProductionPage);           // module Production et stocks
 
     const int sections[] = { 4, 5, 1, 2, 3 };   // Commandes, Livraisons, Personnel, Équipements, Production
     for (int i = 0; i < ui->listWidget->count() && i < 5; ++i) {

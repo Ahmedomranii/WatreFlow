@@ -4,6 +4,9 @@ greaterThan(QT_MAJOR_VERSION, 4): QT += widgets
 
 CONFIG += c++17
 
+# Module Production et stocks (liste de ses fichiers dans production/production.pri)
+include(production/production.pri)
+
 # Application WaterFlow : Commandes + Livraisons + Personnel
 # Ordre des dépendances : Personnel (livreurs) et Commandes -> Livraisons
 SOURCES += \

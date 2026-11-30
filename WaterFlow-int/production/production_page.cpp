@@ -1,0 +1,891 @@
+#include "production_page.h"
+#include "barchartwidget.h"
+#include "cuve.h"
+#include "lotmodel.h"
+
+#include <QApplication>
+#include <QButtonGroup>
+#include <QComboBox>
+#include <QDateTimeEdit>
+#include <QDialog>
+#include <QDir>
+#include <QFileDialog>
+#include <QFrame>
+#include <QGridLayout>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QInputDialog>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMap>
+#include <QMessageBox>
+#include <QPageLayout>
+#include <QPageSize>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPdfWriter>
+#include <QProgressBar>
+#include <QPushButton>
+#include <QRegularExpression>
+#include <QRegularExpressionValidator>
+#include <QSqlDatabase>
+#include <QSpinBox>
+#include <QStackedWidget>
+#include <QStandardPaths>
+#include <QTimer>
+#include <QStyledItemDelegate>
+#include <QTableView>
+#include <QTextDocument>
+#include <QVBoxLayout>
+#include <cmath>
+
+namespace {
+
+// Demande journalière des 7 derniers jours (à remplacer par vos vraies données)
+const QVector<int> kDemand7d{35000, 37000, 34000, 38000, 36000, 37500, 34500};
+
+const char *kStyle = R"(
+QWidget#productionPage { background:#E6F4FA; }
+QLabel#pageTitle { color:#0b4a8a; font-size:18px; font-weight:bold; }
+QLabel#subtitle { color:#5b7089; font-size:11px; }
+QFrame#card { background:white; border:1px solid #d3e4f0; border-radius:6px; }
+QLabel#cardTitle { color:#0b3d73; font-weight:bold; font-size:12px; }
+QLabel#fieldLabel { color:#5b7089; font-size:11px; }
+QLabel#stockName { color:#0b3d73; font-size:11px; }
+QLabel#stockPct { color:#0b3d73; font-weight:bold; font-size:11px; }
+QLineEdit, QComboBox, QSpinBox, QDateTimeEdit {
+    border:1px solid #c9dbe8; border-radius:6px; padding:5px 8px;
+    background:white; color:#0b3d73; min-height:18px; }
+QLineEdit:focus, QSpinBox:focus, QDateTimeEdit:focus { border:1px solid #00B4D8; }
+QTableView { border:none; background:white; alternate-background-color:#f1f6fa;
+             selection-background-color:#d8f0fa; selection-color:#0b3d73;
+             color:#0b3d73; outline:0; }
+QTableView::item { padding:4px 6px; }
+QHeaderView::section { background:#0d4b8b; color:white; border:none;
+                       padding:8px 8px; font-weight:bold; }
+QPushButton#primary { background:#00B4D8; color:white; border:none;
+                      border-radius:6px; padding:8px 14px; font-weight:bold; }
+QPushButton#primary:hover { background:#0A4D8C; }
+QPushButton#danger { background:#e74c3c; color:white; border:none;
+                     border-radius:6px; padding:8px 14px; font-weight:bold; }
+QPushButton#danger:hover { background:#c0392b; }
+QLabel#statusLine { color:#0b3d73; padding:2px 16px; }
+)";
+
+// Pastille colorée dans la colonne « Statut »
+class StatusDelegate : public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+    void paint(QPainter *p, const QStyleOptionViewItem &opt,
+               const QModelIndex &idx) const override {
+        QStyleOptionViewItem o(opt);
+        initStyleOption(&o, idx);
+        const QString text = o.text;
+        o.text.clear();
+        QApplication::style()->drawControl(QStyle::CE_ItemViewItem, &o, p, o.widget);
+
+        QColor c("#5d7fa3");
+        if (text == "Contrôlé")      c = QColor("#2ECC71");   // vert : validé
+        else if (text == "Terminé")  c = QColor("#00B4D8");   // bleu : terminé
+        else if (text == "En cours") c = QColor("#F39C12");   // orange : en cours
+
+        QFont f = o.font;
+        f.setBold(true);
+        f.setPointSizeF(f.pointSizeF() * 0.9);
+        p->save();
+        p->setRenderHint(QPainter::Antialiasing);
+        p->setFont(f);
+        const int w = QFontMetrics(f).horizontalAdvance(text) + 18;
+        const QRect r(o.rect.left() + 6, o.rect.center().y() - 10, w, 20);
+        p->setPen(Qt::NoPen);
+        p->setBrush(c);
+        p->drawRoundedRect(r, 10, 10);
+        p->setPen(Qt::white);
+        p->drawText(r, Qt::AlignCenter, text);
+        p->restore();
+    }
+    QSize sizeHint(const QStyleOptionViewItem &opt, const QModelIndex &idx) const override {
+        QSize s = QStyledItemDelegate::sizeHint(opt, idx);
+        s.setHeight(qMax(s.height(), 30));
+        return s;
+    }
+};
+
+QString lowerFirst(const QString &s) { return s.left(1).toLower() + s.mid(1); }
+
+} // namespace
+
+// ===========================================================================
+ProductionPage::ProductionPage(QWidget *parent) : QWidget(parent) {
+    setObjectName("productionPage");
+    setAttribute(Qt::WA_StyledBackground, true);
+
+    m_model = new LotModel(this);
+    m_proxy = new LotFilterProxy(this);
+    m_proxy->setSourceModel(m_model);
+    m_proxy->setSortRole(LotModel::SortRole);
+    m_proxy->setDynamicSortFilter(true);
+
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    QDir().mkpath(dir);
+    m_path = dir + "/lots.json";          // utilisé seulement en mode hors ligne
+
+    buildUi();
+
+    // La connexion Oracle est ouverte dans main.cpp (classe Connection)
+    const QSqlDatabase db = QSqlDatabase::database();
+    if (db.isValid() && db.isOpen()) {
+        m_model->setDbMode(true);
+        if (m_model->reload()) {
+            showMessage("Connecté à Oracle");
+        } else {
+            QMessageBox::critical(this, "Oracle",
+                                  "Lecture de la table PRODUIT impossible :\n" + m_model->lastError() +
+                                      "\n\nVérifiez que le script production.sql a été exécuté.");
+        }
+    } else {
+        // pas de base : l'application reste utilisable avec un fichier local
+        if (!m_model->load(m_path)) {
+            m_model->seedDemo();
+            m_model->save(m_path);
+        }
+        showMessage("MODE HORS LIGNE : Oracle non connecté (données locales de démonstration)");
+    }
+    // toute modification -> rafraîchissement du tableau de bord (+ sauvegarde JSON hors ligne)
+    connect(m_model, &LotModel::lotsChanged, this, [this] {
+        if (!m_model->dbMode())
+            m_model->save(m_path);
+        refreshDashboard();
+    });
+
+    applySort();
+    refreshDashboard();
+    if (m_proxy->rowCount() > 0)
+        m_table->selectRow(0);
+    else
+        resetForm();
+}
+
+// ---------------------------------------------------------------------------
+QFrame *ProductionPage::makeCard() {
+    auto *f = new QFrame;
+    f->setObjectName("card");
+    return f;
+}
+
+void ProductionPage::buildUi() {
+    setStyleSheet(kStyle); // style limité à cette page (les autres modules ne changent pas)
+
+    auto *v = new QVBoxLayout(this);
+    v->setContentsMargins(0, 0, 0, 0);
+    v->setSpacing(0);
+    v->addWidget(buildProductionPage());
+    m_statusLine = new QLabel("Prêt");
+    m_statusLine->setObjectName("statusLine");
+    v->addWidget(m_statusLine);
+}
+
+// message en bas de la page ; effacé après « duree » millisecondes (0 = reste affiché)
+void ProductionPage::showMessage(const QString &texte, int duree) {
+    m_statusLine->setText(texte);
+    if (duree > 0)
+        QTimer::singleShot(duree, this, [this, texte] {
+            if (m_statusLine->text() == texte)
+                m_statusLine->clear();
+        });
+}
+
+// ---------------------------------------------------------------------------
+QWidget *ProductionPage::buildProductionPage() {
+    auto *page = new QWidget;
+    auto *root = new QVBoxLayout(page);
+    root->setContentsMargins(16, 14, 16, 12);
+    root->setSpacing(10);
+
+    // --- en-tête
+    auto *head = new QHBoxLayout;
+    auto *title = new QLabel("Gestion de la production et des stocks");
+    title->setObjectName("pageTitle");
+    m_subtitle = new QLabel;
+    m_subtitle->setObjectName("subtitle");
+    head->addWidget(title);
+    head->addStretch();
+    head->addWidget(m_subtitle);
+    root->addLayout(head);
+
+    // --- bandeau d'alerte
+    m_banner = new QLabel;
+    m_banner->setWordWrap(true);
+    m_banner->setTextFormat(Qt::RichText);
+    root->addWidget(m_banner);
+
+    // --- barre d'outils
+    auto *bar = new QHBoxLayout;
+    m_search = new QLineEdit;
+    m_search->setPlaceholderText("Rechercher un lot...");
+    m_productFilter = new QComboBox;
+    m_productFilter->addItem("Tous produits");
+    m_productFilter->addItems(WF::products());
+    m_lineFilter = new QComboBox;
+    m_lineFilter->addItem("Toutes lignes");
+    m_lineFilter->addItems(WF::lines());
+    m_statusFilter = new QComboBox;
+    m_statusFilter->addItem("Tous statuts");
+    m_statusFilter->addItems(WF::statuses());
+    m_periodFilter = new QComboBox;
+    m_periodFilter->addItems({"Toutes dates", "Aujourd'hui", "7 jours", "30 jours"});
+    m_sortCombo = new QComboBox;
+    m_sortCombo->addItems({"Trier par date", "Trier par ligne", "Trier par produit",
+                           "Trier par statut", "Trier par stock"});
+    auto *btnStats = new QPushButton("Statistiques");
+    btnStats->setObjectName("primary");
+    btnStats->setCursor(Qt::PointingHandCursor);
+    auto *btnPdf = new QPushButton("Exporter en PDF");
+    btnPdf->setObjectName("primary");
+    btnPdf->setCursor(Qt::PointingHandCursor);
+    bar->addWidget(m_search, 1);
+    bar->addWidget(m_productFilter);
+    bar->addWidget(m_lineFilter);
+    bar->addWidget(m_statusFilter);
+    bar->addWidget(m_periodFilter);
+    bar->addWidget(m_sortCombo);
+    bar->addWidget(btnStats);
+    bar->addWidget(btnPdf);
+    root->addLayout(bar);
+
+    connect(m_search, &QLineEdit::textChanged, this, &ProductionPage::applyFilters);
+    connect(m_productFilter, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &ProductionPage::applyFilters);
+    connect(m_statusFilter, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &ProductionPage::applyFilters);
+    connect(m_lineFilter, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &ProductionPage::applyFilters);
+    connect(m_periodFilter, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &ProductionPage::applyFilters);
+    connect(btnStats, &QPushButton::clicked, this, &ProductionPage::showStats);
+    connect(m_sortCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &ProductionPage::applySort);
+    connect(btnPdf, &QPushButton::clicked, this, &ProductionPage::exportPdf);
+
+    // --- zone centrale : table + formulaire
+    auto *mid = new QHBoxLayout;
+    mid->setSpacing(10);
+
+    QFrame *lotsCard = makeCard();
+    auto *lv = new QVBoxLayout(lotsCard);
+    lv->setContentsMargins(10, 10, 10, 10);
+    auto *lt = new QLabel("Lots de production");
+    lt->setObjectName("cardTitle");
+    lv->addWidget(lt);
+
+    m_table = new QTableView;
+    m_table->setModel(m_proxy);
+    m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_table->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_table->setAlternatingRowColors(true);
+    m_table->setShowGrid(false);
+    m_table->setSortingEnabled(true);
+    m_table->verticalHeader()->hide();
+    m_table->verticalHeader()->setDefaultSectionSize(30);
+    m_table->horizontalHeader()->setHighlightSections(false);
+    m_table->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+    m_table->horizontalHeader()->setSectionResizeMode(LotModel::ColProduct, QHeaderView::Stretch);
+    m_table->setColumnWidth(LotModel::ColId, 62);
+    m_table->setColumnWidth(LotModel::ColDate, 104);
+    m_table->setColumnWidth(LotModel::ColLine, 72);
+    m_table->setColumnWidth(LotModel::ColProduced, 100);
+    m_table->setColumnWidth(LotModel::ColStock, 72);
+    m_table->setColumnWidth(LotModel::ColThreshold, 66);
+    m_table->setColumnWidth(LotModel::ColStatus, 96);
+    m_table->setItemDelegateForColumn(LotModel::ColStatus, new StatusDelegate(m_table));
+    lv->addWidget(m_table, 1);
+    connect(m_table->selectionModel(), &QItemSelectionModel::currentRowChanged, this,
+            [this](const QModelIndex &cur, const QModelIndex &) { onCurrentRowChanged(cur); });
+    mid->addWidget(lotsCard, 1);
+
+    // formulaire
+    QFrame *formCard = makeCard();
+    formCard->setFixedWidth(290);
+    auto *fv = new QVBoxLayout(formCard);
+    fv->setContentsMargins(12, 10, 12, 12);
+    auto *ft = new QLabel("Lot — Modifier");
+    ft->setObjectName("cardTitle");
+    fv->addWidget(ft);
+
+    f_product = new QComboBox;   f_product->addItems(WF::products());
+    f_line = new QComboBox;      f_line->addItems(WF::lines());
+    f_status = new QComboBox;    f_status->addItems(WF::statuses());
+    auto makeSpin = [](int max) {
+        auto *s = new QSpinBox;
+        s->setRange(0, max);
+        s->setLocale(QLocale(QLocale::French, QLocale::France));
+        s->setGroupSeparatorShown(true);
+        s->setButtonSymbols(QAbstractSpinBox::NoButtons);
+        return s;
+    };
+    f_produced = makeSpin(1000000);
+    f_stock = makeSpin(1000000);
+    f_threshold = makeSpin(1000000);
+    f_operator = new QLineEdit;
+    f_operator->setMaxLength(50);
+    f_operator->setPlaceholderText("Nom Prénom");
+    // contrôle de saisie : lettres, espaces, tirets et apostrophes seulement
+    f_operator->setValidator(new QRegularExpressionValidator(
+        QRegularExpression("[\\p{L}' \\-]*"), f_operator));
+    f_stock->setToolTip("À l'ajout, le stock est calculé automatiquement :\n"
+                        "stock actuel du produit + quantité produite (plafonné à la capacité).");
+    f_date = new QDateTimeEdit(QDateTime::currentDateTime());
+    f_date->setDisplayFormat("dd/MM/yyyy HH:mm");
+    f_date->setCalendarPopup(true);
+
+    auto *grid = new QGridLayout;
+    grid->setHorizontalSpacing(8);
+    grid->setVerticalSpacing(3);
+    auto addField = [&](int row, int col, const QString &label, QWidget *w) {
+        auto *l = new QLabel(label);
+        l->setObjectName("fieldLabel");
+        grid->addWidget(l, row * 2, col);
+        grid->addWidget(w, row * 2 + 1, col);
+    };
+    addField(0, 0, "Produit", f_product);          addField(0, 1, "Ligne", f_line);
+    addField(1, 0, "Quantité produite", f_produced); addField(1, 1, "Stock (auto)", f_stock);
+    addField(2, 0, "Seuil d'alerte", f_threshold); addField(2, 1, "Opérateur", f_operator);
+    addField(3, 0, "Date / heure", f_date);        addField(3, 1, "Statut", f_status);
+    fv->addLayout(grid);
+    fv->addSpacing(6);
+
+    auto *btns = new QHBoxLayout;
+    auto *bAdd = new QPushButton("Ajouter");
+    auto *bSave = new QPushButton("Enregistrer");
+    auto *bDel = new QPushButton("Supprimer");
+    bAdd->setObjectName("primary");
+    bSave->setObjectName("primary");
+    bDel->setObjectName("danger");
+    for (auto *b : {bAdd, bSave, bDel}) {
+        b->setStyleSheet("padding:8px 4px;"); // marges réduites pour que le texte tienne
+        b->setCursor(Qt::PointingHandCursor);
+        btns->addWidget(b);
+    }
+    fv->addLayout(btns);
+    auto *bOut = new QPushButton("Sortie de stock");
+    bOut->setObjectName("primary");
+    bOut->setCursor(Qt::PointingHandCursor);
+    fv->addWidget(bOut);
+    connect(bOut, &QPushButton::clicked, this, &ProductionPage::removeFromStock);
+
+    // --- Arduino : niveau de la cuve
+    auto *cuve = new Cuve(this);
+    auto *bCuve = new QPushButton("Connecter la cuve (Arduino)");
+    bCuve->setObjectName("primary");
+    bCuve->setCursor(Qt::PointingHandCursor);
+    auto *cuveLabel = new QLabel("Cuve : non connectée");
+    cuveLabel->setWordWrap(true);
+    cuveLabel->setObjectName("fieldLabel");
+    fv->addWidget(bCuve);
+    fv->addWidget(cuveLabel);
+    connect(bCuve, &QPushButton::clicked, this, [this, cuve, bCuve, cuveLabel] {
+        if (cuve->estConnectee()) {
+            cuve->deconnecter();
+            bCuve->setText("Connecter la cuve (Arduino)");
+            cuveLabel->setStyleSheet("");
+            cuveLabel->setText("Cuve : non connectée");
+        } else if (cuve->connecter()) {
+            bCuve->setText("Déconnecter la cuve");
+            cuveLabel->setText("Cuve : en attente d'une mesure...");
+        } else {
+            QMessageBox::warning(this, "Arduino",
+                                 "Arduino introuvable. Vérifiez le câble USB et fermez le "
+                                 "moniteur série de l'Arduino IDE.");
+        }
+    });
+    connect(cuve, &Cuve::etat, cuveLabel, [cuveLabel](const QString &texte, bool alerte) {
+        cuveLabel->setStyleSheet(alerte ? "color:#e74c3c; font-weight:bold;" : "");
+        cuveLabel->setText(texte);
+    });
+    connect(cuve, &Cuve::connexionPerdue, this, [bCuve, cuveLabel] {
+        bCuve->setText("Connecter la cuve (Arduino)");
+        cuveLabel->setStyleSheet("");
+        cuveLabel->setText("Cuve : connexion perdue");
+    });
+    fv->addStretch();
+    connect(bAdd, &QPushButton::clicked, this, &ProductionPage::addLot);
+    connect(bSave, &QPushButton::clicked, this, &ProductionPage::saveLot);
+    connect(bDel, &QPushButton::clicked, this, &ProductionPage::deleteLot);
+    mid->addWidget(formCard);
+    root->addLayout(mid, 1);
+
+    // --- ligne du bas : stocks / graphique / prévision
+    auto *bottom = new QHBoxLayout;
+    bottom->setSpacing(10);
+
+    QFrame *stockCard = makeCard();
+    auto *sv = new QVBoxLayout(stockCard);
+    sv->setContentsMargins(12, 10, 12, 10);
+    auto *st = new QLabel("Niveaux de stock");
+    st->setObjectName("cardTitle");
+    sv->addWidget(st);
+    for (const QString &prod : WF::products()) {
+        auto *row = new QHBoxLayout;
+        auto *n = new QLabel(prod);
+        n->setObjectName("stockName");
+        auto *pct = new QLabel("0%");
+        pct->setObjectName("stockPct");
+        pct->setAlignment(Qt::AlignRight);
+        row->addWidget(n);
+        row->addStretch();
+        row->addWidget(pct);
+        sv->addLayout(row);
+        auto *pb = new QProgressBar;
+        pb->setRange(0, 100);
+        pb->setTextVisible(false);
+        pb->setFixedHeight(9);
+        sv->addWidget(pb);
+        m_bars << pb;
+        m_pctLabels << pct;
+    }
+    bottom->addWidget(stockCard, 1);
+
+    QFrame *chartCard = makeCard();
+    auto *cv = new QVBoxLayout(chartCard);
+    cv->setContentsMargins(12, 10, 12, 8);
+    auto *ct = new QLabel("Production par jour (milliers d'unités)");
+    ct->setObjectName("cardTitle");
+    cv->addWidget(ct);
+    m_chart = new BarChartWidget;
+    cv->addWidget(m_chart, 1);
+    bottom->addWidget(chartCard, 1);
+
+    QFrame *fcCard = makeCard();
+    auto *fcv = new QVBoxLayout(fcCard);
+    fcv->setContentsMargins(12, 10, 12, 10);
+    auto *fct = new QLabel("Prévision de production");
+    fct->setObjectName("cardTitle");
+    fcv->addWidget(fct);
+    m_forecastText = new QLabel;
+    m_forecastText->setWordWrap(true);
+    m_forecastText->setTextFormat(Qt::RichText);
+    m_forecastText->setStyleSheet("color:#0b3d73;");
+    fcv->addWidget(m_forecastText);
+    m_recoLabel = new QLabel;
+    m_recoLabel->setWordWrap(true);
+    m_recoLabel->setTextFormat(Qt::RichText);
+    m_recoLabel->setStyleSheet("color:#0b3d73; background:#eef7fc; border-left:3px solid #00aeda;"
+                               "padding:8px 10px; border-radius:3px;");
+    fcv->addWidget(m_recoLabel);
+    fcv->addStretch();
+    bottom->addWidget(fcCard, 1);
+
+    for (QFrame *c : {stockCard, chartCard, fcCard})
+        c->setMinimumHeight(205);
+    root->addLayout(bottom);
+    return page;
+}
+
+// ---------------------------------------------------------------------------
+//  Formulaire
+// ---------------------------------------------------------------------------
+void ProductionPage::fillForm(const Lot &l) {
+    f_product->setCurrentText(l.product);
+    f_line->setCurrentText(l.line);
+    f_produced->setValue(l.produced);
+    f_stock->setValue(l.stock);
+    f_threshold->setValue(l.threshold);
+    f_operator->setText(l.operatorName);
+    f_date->setDateTime(l.dateTime);
+    f_status->setCurrentText(l.status);
+}
+
+void ProductionPage::resetForm() {
+    f_product->setCurrentIndex(0);
+    f_line->setCurrentIndex(0);
+    f_produced->setValue(0);
+    f_stock->setValue(0);
+    f_threshold->setValue(0);
+    f_operator->clear();
+    f_date->setDateTime(QDateTime::currentDateTime());
+    f_status->setCurrentText("En cours");
+    m_currentId = -1;
+}
+
+bool ProductionPage::readForm(Lot &l) {
+    auto warn = [this](const QString &msg) {
+        QMessageBox::warning(this, "Données invalides", msg);
+        return false;
+    };
+    static const QRegularExpression opRx(QStringLiteral("^\\p{L}[\\p{L}' \\-]{1,49}$"));
+    if (!opRx.match(f_operator->text().trimmed()).hasMatch())
+        return warn("Opérateur invalide : 2 à 50 lettres (espaces, tirets et apostrophes autorisés).");
+    if (f_produced->value() <= 0)
+        return warn("La quantité produite doit être supérieure à 0.");
+    const int maxS = WF::maxStock(f_product->currentText());
+    if (f_stock->value() > maxS)
+        return warn(QString("Le stock dépasse la capacité maximale de %1 (%2 unités).")
+                        .arg(f_product->currentText(), WF::fmt(maxS)));
+    if (f_threshold->value() > maxS)
+        return warn("Le seuil d'alerte ne peut pas dépasser la capacité maximale du produit.");
+    l.dateTime = f_date->dateTime();
+    l.line = f_line->currentText();
+    l.product = f_product->currentText();
+    l.produced = f_produced->value();
+    l.stock = f_stock->value();
+    l.threshold = f_threshold->value();
+    l.operatorName = f_operator->text().trimmed();
+    l.status = f_status->currentText();
+    return true;
+}
+
+void ProductionPage::selectLotById(int id) {
+    const int srcRow = m_model->rowOfId(id);
+    if (srcRow < 0)
+        return;
+    const QModelIndex px = m_proxy->mapFromSource(m_model->index(srcRow, 0));
+    if (px.isValid()) {
+        m_table->selectRow(px.row());
+        m_table->scrollTo(px);
+    }
+}
+
+void ProductionPage::onCurrentRowChanged(const QModelIndex &cur) {
+    if (!cur.isValid()) {
+        m_currentId = -1;
+        return;
+    }
+    const Lot &l = m_model->lotAt(m_proxy->mapToSource(cur).row());
+    m_currentId = l.id;
+    fillForm(l);
+}
+
+// ---------------------------------------------------------------------------
+//  Actions CRUD
+// ---------------------------------------------------------------------------
+void ProductionPage::addLot() {
+    const QString prod = f_product->currentText();
+
+    // un nouveau lot doit être plus récent que le dernier lot du même produit,
+    // sinon son stock ne serait pas pris comme stock actuel
+    const QString format = "yyyyMMddHHmm"; // comparaison à la minute près
+    for (const Lot &old : m_model->lots()) {
+        if (old.product == prod &&
+            f_date->dateTime().toString(format) <= old.dateTime.toString(format)) {
+            QMessageBox::warning(this, "Données invalides",
+                                 QString("La date du nouveau lot doit être après le %1 "
+                                         "(lot %2 du même produit).")
+                                     .arg(old.dateTime.toString("dd/MM/yyyy HH:mm"))
+                                     .arg(old.id));
+            return;
+        }
+    }
+
+    // stock automatique : stock actuel du produit + quantité produite (plafonné à la capacité)
+    f_stock->setValue(qMin(WF::maxStock(prod), latestStock(prod) + f_produced->value()));
+
+    Lot l;
+    if (!readForm(l))
+        return;
+    if (!m_model->addLot(l)) {
+        QMessageBox::critical(this, "Erreur Oracle", "Ajout impossible :\n" + m_model->lastError());
+        return;
+    }
+    l.id = m_model->lastAddedId();
+    selectLotById(l.id);
+    showMessage(QString("Lot %1 ajouté (stock : %2)").arg(l.id).arg(WF::fmt(l.stock)), 5000);
+    alertIfLow(l);
+}
+
+void ProductionPage::saveLot() {
+    const int id = m_currentId;
+    if (m_model->rowOfId(id) < 0) {
+        QMessageBox::information(this, "Enregistrer", "Sélectionnez d'abord un lot dans la liste.");
+        return;
+    }
+    Lot l;
+    if (!readForm(l))
+        return;
+    l.id = id;
+    if (!m_model->updateLot(l)) {
+        QMessageBox::critical(this, "Erreur Oracle", "Modification impossible :\n" + m_model->lastError());
+        return;
+    }
+    selectLotById(id);
+    showMessage(QString("Lot %1 enregistré").arg(id), 4000);
+    alertIfLow(l);
+}
+
+void ProductionPage::deleteLot() {
+    const int id = m_currentId;
+    if (m_model->rowOfId(id) < 0) {
+        QMessageBox::information(this, "Supprimer", "Sélectionnez d'abord un lot dans la liste.");
+        return;
+    }
+    if (QMessageBox::question(this, "Supprimer le lot",
+                              QString("Supprimer définitivement le lot %1 ?").arg(id)) != QMessageBox::Yes)
+        return;
+    if (!m_model->removeLotById(id)) {
+        QMessageBox::critical(this, "Erreur Oracle", "Suppression impossible :\n" + m_model->lastError());
+        return;
+    }
+    if (m_proxy->rowCount() == 0)
+        resetForm();
+    showMessage(QString("Lot %1 supprimé").arg(id), 4000);
+}
+
+// sortie de stock : on retire une quantité du stock actuel du produit sélectionné
+void ProductionPage::removeFromStock() {
+    const int row = m_model->rowOfId(m_currentId);
+    if (row < 0) {
+        QMessageBox::information(this, "Sortie de stock", "Sélectionnez d'abord un lot dans la liste.");
+        return;
+    }
+    const QString product = m_model->lotAt(row).product;
+
+    // le stock actuel est enregistré dans le dernier lot de ce produit (date, puis id)
+    Lot last = m_model->lotAt(row); // copie : la liste est relue après la modification
+    for (const Lot &l : m_model->lots()) {
+        if (l.product != product)
+            continue;
+        if (l.dateTime > last.dateTime || (l.dateTime == last.dateTime && l.id > last.id))
+            last = l;
+    }
+    if (last.stock <= 0) {
+        QMessageBox::information(this, "Sortie de stock", "Le stock de ce produit est vide.");
+        return;
+    }
+
+    // contrôle de saisie : entre 1 et le stock disponible
+    bool ok = false;
+    const int qty = QInputDialog::getInt(this, "Sortie de stock",
+                                         QString("%1\nStock disponible : %2\nQuantité à sortir :")
+                                             .arg(product, WF::fmt(last.stock)),
+                                         1, 1, last.stock, 1, &ok);
+    if (!ok)
+        return;
+
+    last.stock -= qty;
+    const int selectedId = m_currentId;
+    if (!m_model->updateLot(last)) {
+        QMessageBox::critical(this, "Erreur Oracle", "Sortie impossible :\n" + m_model->lastError());
+        return;
+    }
+    selectLotById(selectedId);
+    showMessage(QString("Sortie de %1 unités (%2), stock restant : %3")
+                                 .arg(WF::fmt(qty), product, WF::fmt(last.stock)), 5000);
+    alertIfLow(last);
+}
+
+// stock actuel d'un produit = stock du dernier lot de ce produit (date, puis id)
+int ProductionPage::latestStock(const QString &product) const {
+    const Lot *last = nullptr;
+    for (const Lot &l : m_model->lots()) {
+        if (l.product != product)
+            continue;
+        if (!last || l.dateTime > last->dateTime ||
+            (l.dateTime == last->dateTime && l.id > last->id))
+            last = &l;
+    }
+    return last ? last->stock : 0;
+}
+
+// alerte de réapprovisionnement dès que le stock passe sous le seuil du lot
+void ProductionPage::alertIfLow(const Lot &l) {
+    if (l.stock >= l.threshold)
+        return;
+    QMessageBox::warning(this, "Alerte de réapprovisionnement",
+                         QString("Le stock de « %1 » (%2 unités) est passé sous le seuil d'alerte "
+                                 "(%3 unités).\nUn ordre de production est recommandé.")
+                             .arg(l.product, WF::fmt(l.stock), WF::fmt(l.threshold)));
+}
+
+// ---------------------------------------------------------------------------
+//  Filtres / tri
+// ---------------------------------------------------------------------------
+void ProductionPage::applyFilters() {
+    m_proxy->setSearch(m_search->text());
+    m_proxy->setProduct(m_productFilter->currentIndex() == 0 ? QString() : m_productFilter->currentText());
+    m_proxy->setStatus(m_statusFilter->currentIndex() == 0 ? QString() : m_statusFilter->currentText());
+    m_proxy->setLine(m_lineFilter->currentIndex() == 0 ? QString() : m_lineFilter->currentText());
+    static const int days[] = {0, 1, 7, 30};   // 0 = toutes les dates
+    m_proxy->setPeriodDays(days[qBound(0, m_periodFilter->currentIndex(), 3)]);
+}
+
+void ProductionPage::applySort() {
+    static const int cols[] = {LotModel::ColDate, LotModel::ColLine, LotModel::ColProduct,
+                               LotModel::ColStatus, LotModel::ColStock};
+    m_table->sortByColumn(cols[qBound(0, m_sortCombo->currentIndex(), 4)], Qt::AscendingOrder);
+}
+
+// ---------------------------------------------------------------------------
+//  Export PDF (liste filtrée/triée telle qu'affichée)
+// ---------------------------------------------------------------------------
+void ProductionPage::exportPdf() {
+    const QString path = QFileDialog::getSaveFileName(
+        this, "Exporter en PDF",
+        QDir::homePath() + "/lots_production_" + QDate::currentDate().toString("yyyyMMdd") + ".pdf",
+        "PDF (*.pdf)");
+    if (path.isEmpty())
+        return;
+
+    QString html = "<h2 style='color:#0d4b8b'>WaterFlow — Lots de production</h2>"
+                   "<p>Export du " + QDateTime::currentDateTime().toString("dd/MM/yyyy HH:mm") +
+                   " — " + QString::number(m_proxy->rowCount()) + " lot(s)</p>"
+                   "<table width='100%' border='1' cellspacing='0' cellpadding='4'>"
+                   "<tr bgcolor='#0d4b8b' style='color:white'>";
+    for (int c = 0; c < LotModel::ColCount; ++c)
+        html += "<th>" + m_model->headerData(c, Qt::Horizontal, Qt::DisplayRole).toString().toHtmlEscaped() + "</th>";
+    html += "</tr>";
+    for (int r = 0; r < m_proxy->rowCount(); ++r) {
+        const Lot &l = m_model->lotAt(m_proxy->mapToSource(m_proxy->index(r, 0)).row());
+        html += "<tr>";
+        html += "<td>" + QString::number(l.id) + "</td>";
+        html += "<td>" + l.dateTime.toString("dd/MM/yyyy HH:mm") + "</td>";
+        html += "<td>" + l.line.toHtmlEscaped() + "</td>";
+        html += "<td>" + l.product.toHtmlEscaped() + "</td>";
+        html += "<td align='right'>" + WF::fmt(l.produced) + "</td>";
+        html += "<td align='right'>" + WF::fmt(l.stock) + "</td>";
+        html += "<td align='right'>" + WF::fmt(l.threshold) + "</td>";
+        html += "<td>" + l.status.toHtmlEscaped() + "</td></tr>";
+    }
+    html += "</table>";
+
+    QPdfWriter writer(path);
+    writer.setPageLayout(QPageLayout(QPageSize(QPageSize::A4), QPageLayout::Landscape,
+                                     QMarginsF(12, 12, 12, 12), QPageLayout::Millimeter));
+    QTextDocument doc;
+    doc.setHtml(html);
+    doc.print(&writer);
+    showMessage("PDF exporté : " + path, 6000);
+}
+
+// ---------------------------------------------------------------------------
+//  Statistiques : quantité produite par produit et par ligne (Oracle : GROUP BY)
+// ---------------------------------------------------------------------------
+void ProductionPage::showStats() {
+    QDialog dlg(this);
+    dlg.setWindowTitle("Statistiques de production");
+    dlg.resize(1200, 380);
+    dlg.setStyleSheet("QDialog { background:#E6F4FA; }");
+    auto *h = new QHBoxLayout(&dlg);
+
+    auto addChart = [&](const QString &title, const QVector<QPair<QString, int>> &rows, double diviseur) {
+        QFrame *card = makeCard();
+        auto *v = new QVBoxLayout(card);
+        auto *t = new QLabel(title);
+        t->setObjectName("cardTitle");
+        v->addWidget(t);
+        QStringList labels;
+        QVector<double> values;
+        for (const auto &r : rows) {
+            labels << r.first;
+            values << r.second / diviseur;
+        }
+        auto *chart = new BarChartWidget;
+        chart->setData(labels, values);
+        v->addWidget(chart, 1);
+        h->addWidget(card, 1);
+    };
+    addChart("Quantité produite par produit (milliers)", m_model->totalsBy(true), 1000.0);
+    addChart("Quantité produite par ligne (milliers)", m_model->totalsBy(false), 1000.0);
+
+    // taux de rendement par ligne = quantité produite / quantité prévue x 100
+    // (les lots « En cours » ne sont pas comptés : ils ne sont pas terminés)
+    QMap<QString, QPair<double, double>> sommes; // ligne -> (produit, prévu)
+    for (const Lot &l : m_model->lots()) {
+        if (l.status == "En cours")
+            continue;
+        sommes[l.line].first += l.produced;
+        sommes[l.line].second += WF::objectif(l.product);
+    }
+    QVector<QPair<QString, int>> rendement;
+    for (auto it = sommes.constBegin(); it != sommes.constEnd(); ++it)
+        rendement.append(qMakePair(it.key(), qRound(100.0 * it.value().first / it.value().second)));
+    addChart("Taux de rendement par ligne (%)", rendement, 1.0);
+    dlg.exec();
+}
+
+// ---------------------------------------------------------------------------
+//  Tableau de bord : alerte, niveaux de stock, graphique, prévision
+// ---------------------------------------------------------------------------
+void ProductionPage::refreshDashboard() {
+    const QVector<Lot> &lots = m_model->lots();
+    const QStringList &prods = WF::products();
+
+    // nombre de lots du jour
+    int today = 0;
+    for (const Lot &l : lots)
+        if (l.dateTime.date() == QDate::currentDate())
+            ++today;
+    m_subtitle->setText(QString("Responsable production · %1 lot%2 aujourd'hui")
+                            .arg(today).arg(today > 1 ? "s" : ""));
+
+    // niveau de stock par produit = stock du dernier lot de ce produit
+    QVector<int> pct(prods.size(), 0), stock(prods.size(), 0);
+    for (int i = 0; i < prods.size(); ++i) {
+        stock[i] = latestStock(prods[i]);
+        pct[i] = qRound(100.0 * stock[i] / WF::maxStock(prods[i]));
+
+        const QString color = pct[i] < 20 ? "#e74c3c" : (pct[i] < 50 ? "#f39c12" : "#2ecc71");
+        m_bars[i]->setValue(qBound(0, pct[i], 100));
+        m_bars[i]->setStyleSheet(QString("QProgressBar{background:#d9e4ec;border:none;border-radius:4px;}"
+                                         "QProgressBar::chunk{background:%1;border-radius:4px;}").arg(color));
+        m_pctLabels[i]->setText(QString::number(pct[i]) + "%");
+    }
+
+    // bandeau d'alerte
+    QStringList low;
+    for (int i = 0; i < prods.size(); ++i)
+        if (pct[i] < WF::kAlertPercent)
+            low << lowerFirst(prods[i]) + " à " + QString::number(pct[i]) + " %";
+    if (!low.isEmpty()) {
+        m_banner->setText("<b>Stock bas :</b> " + low.join(", ") + " du stock maximal, sous le seuil de " +
+                          QString::number(WF::kAlertPercent) + " %. Ordre de production recommandé.");
+        m_banner->setStyleSheet("background:#fdeeee; color:#0b3d73; border-left:4px solid #e74c3c;"
+                                "border-radius:3px; padding:8px 10px;");
+    } else {
+        m_banner->setText("<b>Stocks :</b> tous les produits sont au-dessus du seuil de " +
+                          QString::number(WF::kAlertPercent) + " %.");
+        m_banner->setStyleSheet("background:#eafaf1; color:#0b3d73; border-left:4px solid #2ecc71;"
+                                "border-radius:3px; padding:8px 10px;");
+    }
+
+    // production par jour (5 derniers jours avec production), en milliers
+    QMap<QDate, int> perDay;
+    for (const Lot &l : lots)
+        perDay[l.dateTime.date()] += l.produced;
+    static const char *dayNames[] = {"", "Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"};
+    QStringList labels;
+    QVector<double> values;
+    const QList<QDate> days = perDay.keys();
+    for (int i = qMax(0, days.size() - 5); i < days.size(); ++i) {
+        labels << dayNames[days[i].dayOfWeek()];
+        values << perDay[days[i]] / 1000.0;
+    }
+    m_chart->setData(labels, values);
+
+    // prévision : moyenne mobile de la demande sur 7 jours
+    int avg = 0;
+    if (m_model->dbMode()) {                       // demande réelle : table COMMANDE
+        if (Lot::demandeMoyenne7Jours(avg))
+            m_forecastText->setText("Moyenne mobile de la demande (commandes) sur 7 jours : <b>" +
+                                    WF::fmt(avg) + "</b> unités/jour.");
+        else
+            m_forecastText->setText("Demande indisponible : lecture de la table COMMANDE impossible. "
+                                    "La recommandation tient compte du stock seulement.");
+    } else {                                       // hors ligne : valeurs de démonstration
+        double sum = 0;
+        for (int d : kDemand7d)
+            sum += d;
+        avg = qRound(sum / kDemand7d.size());
+        m_forecastText->setText("Demande de démonstration (hors ligne) : <b>" + WF::fmt(avg) + "</b> unités/jour.");
+    }
+
+    int worst = 0;
+    for (int i = 1; i < prods.size(); ++i)
+        if (pct[i] < pct[worst])
+            worst = i;
+    if (pct[worst] < WF::kReorderPercent) {
+        // objectif : remonter à 50 % du max + couvrir 48 h de la part de demande du produit
+        const int deficit = qMax(0, WF::maxStock(prods[worst]) / 2 - stock[worst]);
+        const int extra = avg * 2 / prods.size();
+        const int qty = int(std::ceil((deficit + extra) / 1000.0)) * 1000;
+        m_recoLabel->setText("Recommandation : produire <b>" + WF::fmt(qty) + "</b> unités (" +
+                             prods[worst].toHtmlEscaped() + ") d'ici 48 h.");
+    } else {
+        m_recoLabel->setText("Aucune production urgente : tous les stocks dépassent " +
+                             QString::number(WF::kReorderPercent) + " % du maximum.");
+    }
+}
