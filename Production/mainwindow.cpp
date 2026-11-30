@@ -829,11 +829,11 @@ void MainWindow::exportPdf() {
 void MainWindow::showStats() {
     QDialog dlg(this);
     dlg.setWindowTitle("Statistiques de production");
-    dlg.resize(820, 380);
+    dlg.resize(1200, 380);
     dlg.setStyleSheet("QDialog { background:#E6F4FA; }");
     auto *h = new QHBoxLayout(&dlg);
 
-    auto addChart = [&](const QString &title, const QVector<QPair<QString, int>> &rows) {
+    auto addChart = [&](const QString &title, const QVector<QPair<QString, int>> &rows, double diviseur) {
         QFrame *card = makeCard();
         auto *v = new QVBoxLayout(card);
         auto *t = new QLabel(title);
@@ -843,15 +843,29 @@ void MainWindow::showStats() {
         QVector<double> values;
         for (const auto &r : rows) {
             labels << r.first;
-            values << r.second / 1000.0;
+            values << r.second / diviseur;
         }
         auto *chart = new BarChartWidget;
         chart->setData(labels, values);
         v->addWidget(chart, 1);
         h->addWidget(card, 1);
     };
-    addChart("Quantité produite par produit (milliers)", m_model->totalsBy(true));
-    addChart("Quantité produite par ligne (milliers)", m_model->totalsBy(false));
+    addChart("Quantité produite par produit (milliers)", m_model->totalsBy(true), 1000.0);
+    addChart("Quantité produite par ligne (milliers)", m_model->totalsBy(false), 1000.0);
+
+    // taux de rendement par ligne = quantité produite / quantité prévue x 100
+    // (les lots « En cours » ne sont pas comptés : ils ne sont pas terminés)
+    QMap<QString, QPair<double, double>> sommes; // ligne -> (produit, prévu)
+    for (const Lot &l : m_model->lots()) {
+        if (l.status == "En cours")
+            continue;
+        sommes[l.line].first += l.produced;
+        sommes[l.line].second += WF::objectif(l.product);
+    }
+    QVector<QPair<QString, int>> rendement;
+    for (auto it = sommes.constBegin(); it != sommes.constEnd(); ++it)
+        rendement.append(qMakePair(it.key(), qRound(100.0 * it.value().first / it.value().second)));
+    addChart("Taux de rendement par ligne (%)", rendement, 1.0);
     dlg.exec();
 }
 

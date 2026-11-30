@@ -12,6 +12,16 @@ int maxStock(const QString &product) {
                                       {"Bonbonne 19 L", 3300}};
     return m.value(product, 10000);
 }
+
+// quantité prévue pour un lot de chaque produit
+// VALEURS SUPPOSÉES : à remplacer par les vrais objectifs de l'usine
+int objectif(const QString &product) {
+    static const QMap<QString, int> m{{"Eau plate 0,5 L", 40000},
+                                      {"Eau plate 1,5 L", 30000},
+                                      {"Eau gazeuse 0,5 L", 30000},
+                                      {"Bonbonne 19 L", 2000}};
+    return m.value(product, 10000);
+}
 } // namespace WF
 
 // ---------------------------------------------------------------------------

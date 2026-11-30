@@ -69,6 +69,7 @@ constexpr int kAlertPercent = 10;   // alerte rouge si stock < 10 % du max
 constexpr int kReorderPercent = 30; // recommandation de production si < 30 %
 
 int maxStock(const QString &product); // capacité maximale de stock par produit
+int objectif(const QString &product); // quantité prévue par lot (taux de rendement)
 
 inline QString fmt(int n) { // 24000 -> "24 000"
     QString s = QString::number(qAbs(n));
