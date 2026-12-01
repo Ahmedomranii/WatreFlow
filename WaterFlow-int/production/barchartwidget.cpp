@@ -1,14 +1,29 @@
 #include "barchartwidget.h"
 #include <QPainter>
+#include <QVariantAnimation>
 #include <algorithm>
 
 BarChartWidget::BarChartWidget(QWidget *parent) : QWidget(parent) {
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+
+    m_anim = new QVariantAnimation(this);
+    m_anim->setStartValue(0.0);
+    m_anim->setEndValue(1.0);
+    m_anim->setDuration(900);
+    m_anim->setEasingCurve(QEasingCurve::OutBack);
+    connect(m_anim, &QVariantAnimation::valueChanged, this, [this](const QVariant &v) {
+        m_progress = v.toDouble();
+        update();
+    });
 }
 
 void BarChartWidget::setData(const QStringList &labels, const QVector<double> &values) {
+    if (labels == m_labels && values == m_values)
+        return;
     m_labels = labels;
     m_values = values;
+    m_anim->stop();
+    m_anim->start();
     update();
 }
 
@@ -37,7 +52,7 @@ void BarChartWidget::paintEvent(QPaintEvent *) {
     small.setPointSizeF(8);
 
     for (int i = 0; i < n; ++i) {
-        const double h = (area.height() - 4) * (m_values[i] / maxV);
+        const double h = (area.height() - 4) * (m_values[i] / maxV) * m_progress;
         const double x = area.left() + i * slot + (slot - bw) / 2;
         const QRectF bar(x, area.bottom() - h, bw, h);
         p.setPen(Qt::NoPen);

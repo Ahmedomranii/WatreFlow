@@ -1,4 +1,5 @@
 #include "production_page.h"
+#include "animwidgets.h"
 #include "barchartwidget.h"
 #include "cuve.h"
 #include "lotmodel.h"
@@ -11,6 +12,7 @@
 #include <QDir>
 #include <QFileDialog>
 #include <QFrame>
+#include <QGraphicsOpacityEffect>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -24,10 +26,11 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPdfWriter>
-#include <QProgressBar>
+#include <QPropertyAnimation>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QRegularExpressionValidator>
+#include <QScrollArea>
 #include <QSqlDatabase>
 #include <QSpinBox>
 #include <QStackedWidget>
@@ -45,14 +48,14 @@ namespace {
 const QVector<int> kDemand7d{35000, 37000, 34000, 38000, 36000, 37500, 34500};
 
 const char *kStyle = R"(
-QWidget#productionPage { background:#E6F4FA; }
+QWidget#productionPage, QWidget#productionContent { background:#E6F4FA; }
 QLabel#pageTitle { color:#0b4a8a; font-size:18px; font-weight:bold; }
 QLabel#subtitle { color:#5b7089; font-size:11px; }
-QFrame#card { background:white; border:1px solid #d3e4f0; border-radius:6px; }
+QFrame#card { background:white; border:1px solid #d3e4f0; border-radius:10px; }
+QLabel#kpiValue { color:#0b3d73; font-size:20px; font-weight:bold; }
+QLabel#kpiCaption { color:#5b7089; font-size:11px; }
 QLabel#cardTitle { color:#0b3d73; font-weight:bold; font-size:12px; }
 QLabel#fieldLabel { color:#5b7089; font-size:11px; }
-QLabel#stockName { color:#0b3d73; font-size:11px; }
-QLabel#stockPct { color:#0b3d73; font-weight:bold; font-size:11px; }
 QLineEdit, QComboBox, QSpinBox, QDateTimeEdit {
     border:1px solid #c9dbe8; border-radius:6px; padding:5px 8px;
     background:white; color:#0b3d73; min-height:18px; }
@@ -66,9 +69,11 @@ QHeaderView::section { background:#0d4b8b; color:white; border:none;
 QPushButton#primary { background:#00B4D8; color:white; border:none;
                       border-radius:6px; padding:8px 14px; font-weight:bold; }
 QPushButton#primary:hover { background:#0A4D8C; }
+QPushButton#primary:pressed { background:#083d6e; }
 QPushButton#danger { background:#e74c3c; color:white; border:none;
                      border-radius:6px; padding:8px 14px; font-weight:bold; }
 QPushButton#danger:hover { background:#c0392b; }
+QPushButton#danger:pressed { background:#992d22; }
 QLabel#statusLine { color:#0b3d73; padding:2px 16px; }
 )";
 
@@ -179,10 +184,37 @@ void ProductionPage::buildUi() {
     auto *v = new QVBoxLayout(this);
     v->setContentsMargins(0, 0, 0, 0);
     v->setSpacing(0);
-    v->addWidget(buildProductionPage());
+    auto *scroll = new QScrollArea;
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    QWidget *content = buildProductionPage();
+    content->setObjectName("productionContent");
+    scroll->setWidget(content);
+    v->addWidget(scroll, 1);
     m_statusLine = new QLabel("Prêt");
     m_statusLine->setObjectName("statusLine");
     v->addWidget(m_statusLine);
+}
+
+void ProductionPage::fadeIn(QWidget *w, int duration) {
+    auto *effect = new QGraphicsOpacityEffect(w);
+    effect->setOpacity(0);
+    w->setGraphicsEffect(effect);
+    auto *anim = new QPropertyAnimation(effect, "opacity", effect);
+    anim->setDuration(duration);
+    anim->setStartValue(0.0);
+    anim->setEndValue(1.0);
+    // l'effet est retiré à la fin pour ne pas ralentir les animations de la page
+    connect(anim, &QPropertyAnimation::finished, w, [w, effect] {
+        if (w->graphicsEffect() == effect)
+            w->setGraphicsEffect(nullptr);
+    });
+    anim->start();
+}
+
+void ProductionPage::showEvent(QShowEvent *event) {
+    QWidget::showEvent(event);
+    fadeIn(this, 280);
 }
 
 // message en bas de la page ; effacé après « duree » millisecondes (0 = reste affiché)
@@ -218,6 +250,22 @@ QWidget *ProductionPage::buildProductionPage() {
     m_banner->setWordWrap(true);
     m_banner->setTextFormat(Qt::RichText);
     root->addWidget(m_banner);
+
+    // --- indicateurs
+    auto *kpis = new QHBoxLayout;
+    kpis->setSpacing(10);
+    m_kpiProduced = new KpiCard("Unités produites aujourd'hui", QColor("#00B4D8"));
+    m_kpiStock = new KpiCard("Unités en stock", QColor("#0A4D8C"));
+    m_kpiRunning = new KpiCard("Lots en cours", QColor("#F39C12"));
+    m_kpiLow = new KpiCard(QString("Produits sous %1 % de stock").arg(WF::kReorderPercent),
+                           QColor("#e74c3c"));
+    for (KpiCard *k : {m_kpiProduced, m_kpiStock, m_kpiRunning, m_kpiLow})
+        kpis->addWidget(k);
+    root->addLayout(kpis);
+
+    // --- chaîne de production animée
+    m_conveyor = new ConveyorWidget;
+    root->addWidget(m_conveyor);
 
     // --- barre d'outils
     auto *bar = new QHBoxLayout;
@@ -267,6 +315,7 @@ QWidget *ProductionPage::buildProductionPage() {
     mid->setSpacing(10);
 
     QFrame *lotsCard = makeCard();
+    lotsCard->setMinimumHeight(300);
     auto *lv = new QVBoxLayout(lotsCard);
     lv->setContentsMargins(10, 10, 10, 10);
     auto *lt = new QLabel("Lots de production");
@@ -420,25 +469,14 @@ QWidget *ProductionPage::buildProductionPage() {
     auto *st = new QLabel("Niveaux de stock");
     st->setObjectName("cardTitle");
     sv->addWidget(st);
+    auto *tanks = new QHBoxLayout;
+    tanks->setSpacing(4);
     for (const QString &prod : WF::products()) {
-        auto *row = new QHBoxLayout;
-        auto *n = new QLabel(prod);
-        n->setObjectName("stockName");
-        auto *pct = new QLabel("0%");
-        pct->setObjectName("stockPct");
-        pct->setAlignment(Qt::AlignRight);
-        row->addWidget(n);
-        row->addStretch();
-        row->addWidget(pct);
-        sv->addLayout(row);
-        auto *pb = new QProgressBar;
-        pb->setRange(0, 100);
-        pb->setTextVisible(false);
-        pb->setFixedHeight(9);
-        sv->addWidget(pb);
-        m_bars << pb;
-        m_pctLabels << pct;
+        auto *tank = new TankWidget(prod);
+        tanks->addWidget(tank);
+        m_tanks << tank;
     }
+    sv->addLayout(tanks, 1);
     bottom->addWidget(stockCard, 1);
 
     QFrame *chartCard = makeCard();
@@ -472,7 +510,7 @@ QWidget *ProductionPage::buildProductionPage() {
     bottom->addWidget(fcCard, 1);
 
     for (QFrame *c : {stockCard, chartCard, fcCard})
-        c->setMinimumHeight(205);
+        c->setMinimumHeight(200);
     root->addLayout(bottom);
     return page;
 }
@@ -818,14 +856,38 @@ void ProductionPage::refreshDashboard() {
         stock[i] = latestStock(prods[i]);
         pct[i] = qRound(100.0 * stock[i] / WF::maxStock(prods[i]));
 
-        const QString color = pct[i] < 20 ? "#e74c3c" : (pct[i] < 50 ? "#f39c12" : "#2ecc71");
-        m_bars[i]->setValue(qBound(0, pct[i], 100));
-        m_bars[i]->setStyleSheet(QString("QProgressBar{background:#d9e4ec;border:none;border-radius:4px;}"
-                                         "QProgressBar::chunk{background:%1;border-radius:4px;}").arg(color));
-        m_pctLabels[i]->setText(QString::number(pct[i]) + "%");
+        m_tanks[i]->setLevel(pct[i]);
     }
 
+    // indicateurs + état de la chaîne (dernier lot « En cours »)
+    int producedToday = 0, running = 0, totalStock = 0, lowCount = 0;
+    const Lot *current = nullptr;
+    for (const Lot &l : lots) {
+        if (l.dateTime.date() == QDate::currentDate())
+            producedToday += l.produced;
+        if (l.status != "En cours")
+            continue;
+        ++running;
+        if (!current || l.dateTime > current->dateTime)
+            current = &l;
+    }
+    for (int i = 0; i < prods.size(); ++i) {
+        totalStock += stock[i];
+        if (pct[i] < WF::kReorderPercent)
+            ++lowCount;
+    }
+    m_kpiProduced->setValue(producedToday);
+    m_kpiStock->setValue(totalStock);
+    m_kpiRunning->setValue(running);
+    m_kpiLow->setValue(lowCount);
+    if (current)
+        m_conveyor->setState(true, current->line + " en production",
+                             QString("Lot %1 · %2").arg(current->id).arg(current->product));
+    else
+        m_conveyor->setState(false, "Chaîne à l'arrêt", "Aucun lot en cours.");
+
     // bandeau d'alerte
+    const QString previousBanner = m_banner->text();
     QStringList low;
     for (int i = 0; i < prods.size(); ++i)
         if (pct[i] < WF::kAlertPercent)
@@ -841,6 +903,9 @@ void ProductionPage::refreshDashboard() {
         m_banner->setStyleSheet("background:#eafaf1; color:#0b3d73; border-left:4px solid #2ecc71;"
                                 "border-radius:3px; padding:8px 10px;");
     }
+
+    if (m_banner->text() != previousBanner)
+        fadeIn(m_banner, 600);
 
     // production par jour (5 derniers jours avec production), en milliers
     QMap<QDate, int> perDay;

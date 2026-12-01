@@ -8,10 +8,12 @@ class QFrame;
 class QLabel;
 class QLineEdit;
 class QModelIndex;
-class QProgressBar;
 class QSpinBox;
 class QTableView;
 class BarChartWidget;
+class ConveyorWidget;
+class KpiCard;
+class TankWidget;
 class LotModel;
 class LotFilterProxy;
 struct Lot;
@@ -20,6 +22,9 @@ class ProductionPage : public QWidget {
     Q_OBJECT
 public:
     explicit ProductionPage(QWidget *parent = nullptr);
+
+protected:
+    void showEvent(QShowEvent *event) override; // fondu à l'ouverture de la page
 
 private slots:
     void onCurrentRowChanged(const QModelIndex &current);
@@ -37,6 +42,7 @@ private:
     void buildUi();
     void showMessage(const QString &texte, int duree = 0);
     QWidget *buildProductionPage();
+    void fadeIn(QWidget *w, int duration);
     QFrame *makeCard();
 
     void fillForm(const Lot &lot);
@@ -67,8 +73,10 @@ private:
 
     // tableau de bord
     QLabel *m_subtitle = nullptr, *m_banner = nullptr;
-    QVector<QProgressBar *> m_bars;
-    QVector<QLabel *> m_pctLabels;
+    QVector<TankWidget *> m_tanks;
+    ConveyorWidget *m_conveyor = nullptr;
+    KpiCard *m_kpiProduced = nullptr, *m_kpiStock = nullptr,
+            *m_kpiRunning = nullptr, *m_kpiLow = nullptr;
     BarChartWidget *m_chart = nullptr;
     QLabel *m_forecastText = nullptr, *m_recoLabel = nullptr;
 };
